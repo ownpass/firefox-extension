@@ -6,8 +6,15 @@ All notable changes to the OwnPass Firefox extension are listed here. The format
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 ### Added
 
 - The Firefox extension.
 
-[Unreleased]: https://github.com/ownpass/firefox-extension/commits/master
+### Changed
+
+- A login starts with the website, then the username and the password, and has no one-time code field.
+
+[Unreleased]: https://github.com/ownpass/firefox-extension/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ownpass/firefox-extension/releases/tag/v0.1.0

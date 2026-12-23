@@ -44,8 +44,9 @@ const platform = (): Platform => ({
         const { pathname } = new URL(String(url));
         bearers.push(new Headers(init?.headers).get('Authorization'));
         sent.push({ path: pathname, body: String(init?.body ?? '') });
-        if (pathname === '/v1/server') return json({ name: 'Home', setupRequired: false });
+        if (pathname === '/v1/server') return json({ name: 'Home', setupRequired: false, icons: true });
         if (pathname === '/v1/item-types') return json([]);
+        if (pathname === '/v1/icons') return json({ icon: { type: 'image/png', data: 'aWNvbg==' } });
         if (pathname === '/v1/records' && init?.method === 'POST') {
             const made = { ...(JSON.parse(String(init.body)) as Record<string, unknown>), ownerId: account.body.accountId, revision: 1, access: 'owner', keyType: 'vault', createdAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z', deletedAt: null };
             records = [...records, made];
@@ -58,6 +59,11 @@ const platform = (): Platform => ({
             records = records.map((r) => (r === current ? made : r));
 
             return json(made);
+        }
+        if (init?.method === 'DELETE' && pathname.startsWith('/v1/records/')) {
+            records = records.filter((r) => pathname !== `/v1/records/${String(r.id)}`);
+
+            return new Response(null, { status: 204 });
         }
         if (pathname === '/v1/records') return json({ records, cursor: 'c', hasMore: false });
         if (pathname === '/v1/account/keys') {
@@ -489,6 +495,43 @@ describe('Controller saving from a page', () => {
         expect(session.values.pending).toBeUndefined();
     });
 
+    it('lists the sites the person excluded', async () => {
+        const controller = await offering();
+        await controller.capture(PAGE, 'bob', 'pa55word', 3);
+        await controller.handle({ type: 'dismissPending', never: true });
+
+        const sites = await controller.handle({ type: 'neverList' });
+
+        expect(sites).toEqual([new URL(PAGE).origin]);
+    });
+
+    it('offers again for a site that was removed from the excluded ones', async () => {
+        // Arrange
+        const controller = await offering();
+        await controller.capture(PAGE, 'bob', 'pa55word', 3);
+        await controller.handle({ type: 'dismissPending', never: true });
+
+        // Act
+        await controller.handle({ type: 'allowSite', origin: new URL(PAGE).origin });
+
+        // Assert
+        await controller.capture(PAGE, 'bob', 'pa55word', 3);
+        expect(session.values.pending).toBeDefined();
+    });
+
+    it('deletes an item of your own', async () => {
+        // Arrange
+        const controller = await loggedIn();
+        const [first] = (await controller.handle({ type: 'items', tabId: null })).items;
+
+        // Act
+        await controller.handle({ type: 'delete', itemId: first!.id, revision: 1 });
+
+        // Assert
+        expect((await controller.handle({ type: 'items', tabId: null })).items).toEqual([]);
+        expect(records).toEqual([]);
+    });
+
     it('forgets a held login after 5 minutes', async () => {
         const controller = await offering();
         await controller.capture(PAGE, 'bob', 'pa55word', 3);
@@ -582,5 +625,30 @@ describe('Controller number on the button', () => {
         await controller.wake();
 
         expect(session.values.keys).toBeUndefined();
+    });
+});
+
+describe('Controller website icons', () => {
+    it('asks the server for the domain of the item only', async () => {
+        // Arrange
+        const controller = await loggedIn();
+        await controller.handle({ type: 'items', tabId: null });
+
+        // Act
+        const icon = await controller.handle({ type: 'icon', itemId: String(record.id) });
+
+        // Assert
+        expect(icon).toBe('data:image/png;base64,aWNvbg==');
+        expect(sent.filter((r) => r.path === '/v1/icons').map((r) => r.body)).toEqual(['{"domain":"site.example"}']);
+    });
+
+    it('gives nothing while the vault is locked', async () => {
+        const controller = await loggedIn();
+        await controller.handle({ type: 'items', tabId: null });
+        await controller.handle({ type: 'lock' });
+
+        const icon = await controller.handle({ type: 'icon', itemId: String(record.id) });
+
+        expect(icon).toBeNull();
     });
 });

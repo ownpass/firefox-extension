@@ -60,6 +60,6 @@ const manifest = JSON.parse(await readFile(path('static/manifest.json'), 'utf8')
 delete manifest.minimum_chrome_version;
 manifest.permissions = manifest.permissions.filter((permission) => permission !== 'offscreen');
 manifest.background = { scripts: ['background.js'], type: 'module' };
-manifest.browser_specific_settings = { gecko: { id: 'extension@ownpass.io', strict_min_version: '142.0', data_collection_permissions: { required: ['authenticationInfo'] } } };
+manifest.browser_specific_settings = { gecko: { id: 'extension@ownpass.github.io', strict_min_version: '142.0', data_collection_permissions: { required: ['authenticationInfo'] } } };
 await writeFile(`${outDir}/manifest.json`, `${JSON.stringify(manifest, null, 4)}\n`);
 await cp(path('static/icons'), `${outDir}/icons`, { recursive: true });

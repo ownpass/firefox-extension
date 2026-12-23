@@ -6,6 +6,10 @@ All notable changes to the OwnPass Firefox extension are listed here. The format
 
 ## [Unreleased]
 
+### Changed
+
+- The extension ID is now `extension@ownpass.github.io`. Firefox sees it as a new add-on: remove 0.1.0 first.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

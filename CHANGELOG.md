@@ -6,6 +6,10 @@ All notable changes to the OwnPass Firefox extension are listed here. The format
 
 ## [Unreleased]
 
+### Fixed
+
+- The box that offers to save a login is no longer empty.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

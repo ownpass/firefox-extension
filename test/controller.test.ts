@@ -22,6 +22,7 @@ let record: Record<string, unknown>;
 let note: Record<string, unknown>;
 let records: Record<string, unknown>[];
 let server: FakeServer;
+let folderDoc: { data: string | null; revision: number };
 let local: MemoryArea;
 let session: MemoryArea;
 let clock: number;
@@ -46,6 +47,12 @@ const platform = (): Platform => ({
         sent.push({ path: pathname, body: String(init?.body ?? '') });
         if (pathname === '/v1/server') return json({ name: 'Home', setupRequired: false, icons: true });
         if (pathname === '/v1/item-types') return json([]);
+        if (pathname === '/v1/account/folders') {
+            if (init?.method !== 'PUT') return json(folderDoc);
+            folderDoc = { data: (JSON.parse(String(init.body)) as { data: string }).data, revision: folderDoc.revision + 1 };
+
+            return json({ revision: folderDoc.revision });
+        }
         if (pathname === '/v1/icons') return json({ icon: { type: 'image/png', data: 'aWNvbg==' } });
         if (pathname === '/v1/records' && init?.method === 'POST') {
             const made = { ...(JSON.parse(String(init.body)) as Record<string, unknown>), ownerId: account.body.accountId, revision: 1, access: 'owner', keyType: 'vault', createdAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z', deletedAt: null };
@@ -114,6 +121,7 @@ async function sealed(payload: Parameters<typeof padPayload>[0]): Promise<Record
 beforeEach(async () => {
     records = [record];
     server = new FakeServer();
+    folderDoc = { data: null, revision: 0 };
     await server.fetch(`${SERVER}/v1/auth/register`, { method: 'POST', body: JSON.stringify(account.body) });
     local = new MemoryArea();
     session = new MemoryArea();
@@ -650,5 +658,60 @@ describe('Controller website icons', () => {
         const icon = await controller.handle({ type: 'icon', itemId: String(record.id) });
 
         expect(icon).toBeNull();
+    });
+});
+
+describe('Controller folders', () => {
+    const id = () => record.id as string;
+
+    it('lists the folders with their path and where each item is', async () => {
+        // Arrange
+        const controller = await loggedIn();
+        const work = await controller.handle({ type: 'createFolder', name: 'Work', parent: null });
+        const servers = await controller.handle({ type: 'createFolder', name: 'Servers', parent: work });
+        await controller.handle({ type: 'moveItem', itemId: id(), folder: servers });
+
+        // Act
+        const list = await controller.handle({ type: 'items', tabId: 1 });
+
+        // Assert
+        expect(list.folders.map((f) => f.path)).toEqual(['Work', 'Work / Servers']);
+        expect(list.items[0]?.folder).toBe(servers);
+    });
+
+    it('sends no folder name to the server', async () => {
+        const controller = await loggedIn();
+
+        await controller.handle({ type: 'createFolder', name: 'Work', parent: null });
+
+        expect(sent.at(-1)?.body).not.toContain('Work');
+    });
+
+    it('puts a new item in the chosen folder', async () => {
+        const controller = await loggedIn();
+        const work = await controller.handle({ type: 'createFolder', name: 'Work', parent: null });
+
+        await controller.handle({ type: 'create', itemType: 'note', name: 'Gate', fields: {}, folder: work });
+
+        expect((await controller.handle({ type: 'items', tabId: 1 })).items.find((i) => i.name === 'Gate')?.folder).toBe(work);
+    });
+
+    it('renames a folder', async () => {
+        const controller = await loggedIn();
+        const work = await controller.handle({ type: 'createFolder', name: 'Work', parent: null });
+
+        await controller.handle({ type: 'updateFolder', folderId: work, name: 'Office', parent: null });
+
+        expect((await controller.handle({ type: 'items', tabId: 1 })).folders.map((f) => f.name)).toEqual(['Office']);
+    });
+
+    it('keeps the items of a deleted folder', async () => {
+        const controller = await loggedIn();
+        const work = await controller.handle({ type: 'createFolder', name: 'Work', parent: null });
+        await controller.handle({ type: 'moveItem', itemId: id(), folder: work });
+
+        await controller.handle({ type: 'removeFolder', folderId: work });
+
+        expect((await controller.handle({ type: 'items', tabId: 1 })).items.map((i) => i.folder)).toEqual([null]);
     });
 });

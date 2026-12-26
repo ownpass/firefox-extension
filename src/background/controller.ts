@@ -5,6 +5,7 @@ import { serverInfo } from '@ownpass/web-core/auth/register';
 import { unlockVault } from '@ownpass/web-core/auth/unlock';
 import { fromB64u, toB64u } from '@ownpass/web-core/crypto/encoding';
 import { initCrypto } from '@ownpass/web-core/crypto/primitives';
+import { Folders } from '@ownpass/web-core/vault/folders';
 import { SiteIcons } from '@ownpass/web-core/vault/icons';
 import { typeById } from '@ownpass/web-core/vault/itemTypes';
 import { fingerprintOf, LocalPinStore, Pins } from '@ownpass/web-core/vault/pins';
@@ -69,6 +70,7 @@ interface Open {
     /** Website icons, in memory only and gone with the vault. */
     icons: SiteIcons;
     sharing: Sharing;
+    folders: Folders;
     syncedAt: number;
     warnings: string[];
 }
@@ -268,11 +270,13 @@ export class Controller {
             await vault.loadTypes();
             await sharing.loadDirectory().catch(() => undefined);
             const report = await vault.sync();
-            this.open = { vault, sharing, icons: new SiteIcons(this.api), syncedAt: this.platform.now(), warnings: warningsOf(report) };
+            const folders = new Folders(this.api, account.id, unlocked.secretKey);
+            const problems = await loadFolders(folders);
+            this.open = { vault, sharing, folders, icons: new SiteIcons(this.api), syncedAt: this.platform.now(), warnings: [...warningsOf(report), ...problems] };
         } else if (this.platform.now() - this.open.syncedAt >= SYNC_AFTER_MS) {
             try {
                 const report = await this.open.vault.sync();
-                this.open.warnings = warningsOf(report);
+                this.open.warnings = [...warningsOf(report), ...await loadFolders(this.open.folders)];
                 this.open.syncedAt = this.platform.now();
             } catch (e) {
                 // Without a connection the copy in memory still works. An answer of the server does count.
@@ -316,7 +320,7 @@ export class Controller {
     }
 
     private async list(tabId: number | null): Promise<ItemList> {
-        const { vault, sharing, warnings } = await this.vault();
+        const { vault, sharing, folders, warnings } = await this.vault();
         const pageUrl = tabId === null ? undefined : await this.platform.tabUrl(tabId);
         const page = pageUrl && /^https?:/i.test(pageUrl) ? new URL(pageUrl) : null;
         const items: ItemSummary[] = [...vault.items.values()].map((item) => {
@@ -329,13 +333,16 @@ export class Controller {
                 matches: page !== null && site.password !== '' && isFor(site.urls, page.href),
                 canAddSite: item.type === 'login' && item.access !== 'view',
                 hasPassword: site.password !== '', hasCode: otp !== undefined,
+                folder: folders.folderOf(item.id),
             };
         }).sort((a, b) => Number(b.matches) - Number(a.matches) || a.name.localeCompare(b.name));
         const blocked = await Promise.all([...vault.blocked].map(async ([id, keys]) => ({
             id, name: sharing.nameOf(id) ?? 'Another account', pinned: await fingerprintOf(keys.pinned), offered: await fingerprintOf(keys.offered),
         })));
 
-        return { items, site: page?.host ?? null, origin: page?.origin ?? null, warnings, blocked };
+        const tree = folders.tree().map(({ id, name, parent }) => ({ id, name, parent, path: folders.path(id).map((f) => f.name).join(' / ') }));
+
+        return { items, folders: tree, foldersAvailable: folders.available, site: page?.host ?? null, origin: page?.origin ?? null, warnings, blocked };
     }
 
     private async secret(id: string, field: 'username' | 'password' | 'code' | 'primary'): Promise<string> {
@@ -349,20 +356,22 @@ export class Controller {
         return now.code;
     }
 
-    private async create(typeId: string, name: string, fields: Record<string, string>): Promise<null> {
-        const { vault } = await this.vault();
+    private async create(typeId: string, name: string, fields: Record<string, string>, folder: string | null = null): Promise<{ filed: boolean }> {
+        const { vault, folders } = await this.vault();
         if (!typeById(vault.types, typeId)) throw new Error('That type of item is not there any more.');
         if (name.trim() === '') throw new Error('Give the item a name.');
-        await vault.create(typeId, name.trim(), Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== '')));
+        const made = await vault.create(typeId, name.trim(), Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== '')));
+        // The item is saved by now, so failing here must not look like it was not.
+        const filed = folder === null || await folders.place(made.id, folder).then(() => true, () => false);
 
-        return null;
+        return { filed };
     }
 
     private async detail(id: string): Promise<ItemDetail> {
         const { item, open } = await this.item(id);
         const type = typeById(open.vault.types, item.type) ?? { id: item.type, label: item.type, fields: Object.keys(item.fields).map((name) => ({ name, label: name })) };
 
-        return { id, type, name: item.name, fields: item.fields, revision: item.revision, canEdit: item.access !== 'view', owner: item.access === 'owner' };
+        return { id, folder: open.folders.folderOf(id), type, name: item.name, fields: item.fields, revision: item.revision, canEdit: item.access !== 'view', owner: item.access === 'owner' };
     }
 
     private async update(id: string, revision: number, name: string, fields: Record<string, string>): Promise<{ conflict: boolean }> {
@@ -381,6 +390,8 @@ export class Controller {
         // The revision the person was looking at, so a change made since is not thrown away unseen.
         if (item.access === 'owner') await open.vault.remove({ ...item, revision });
         else await open.vault.leave(item);
+        // Tidying only: a place left behind for an item that is gone does no harm.
+        if (open.folders.folderOf(id) !== null) await open.folders.place(id, null).catch(() => undefined);
 
         return null;
     }
@@ -393,6 +404,16 @@ export class Controller {
         if (!pageUrl || !origin || site.password === '' || !isFor(site.urls, pageUrl)) return 'wrong-origin';
 
         return this.platform.fill(tabId, origin, site.username, site.password, near);
+    }
+
+    // ---- Folders
+
+    /** Also for an item shared with you: where it is filed is your own. */
+    private async moveItem(id: string, folder: string | null): Promise<null> {
+        const { open } = await this.item(id);
+        await open.folders.place(id, folder);
+
+        return null;
     }
 
     // ---- Saving what was typed on a page
@@ -645,7 +666,29 @@ export class Controller {
             case 'create': {
                 await this.touch();
 
-                return this.create(request.itemType, request.name, request.fields);
+                return this.create(request.itemType, request.name, request.fields, request.folder);
+            }
+            case 'moveItem': {
+                await this.touch();
+
+                return this.moveItem(request.itemId, request.folder);
+            }
+            case 'createFolder': {
+                await this.touch();
+
+                return (await this.vault()).folders.create(request.name, request.parent);
+            }
+            case 'updateFolder': {
+                await this.touch();
+                await (await this.vault()).folders.update(request.folderId, request.name, request.parent);
+
+                return null;
+            }
+            case 'removeFolder': {
+                await this.touch();
+                await (await this.vault()).folders.remove(request.folderId);
+
+                return null;
             }
             case 'item': {
                 await this.touch();
@@ -700,6 +743,9 @@ export class Controller {
 }
 
 const isFor = (urls: string[], pageUrl: string): boolean => urls.some((url) => sameSite(url, pageUrl));
+
+/** Without folders the vault is still usable, as one flat list. */
+const loadFolders = (folders: Folders): Promise<string[]> => folders.load().then(() => [], () => ['Your folders could not be loaded.']);
 
 const warningsOf = (report: { warnings: string[]; unreadable: string[] }): string[] =>
     [...report.warnings, ...report.unreadable.map(() => 'A record could not be read.')];

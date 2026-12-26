@@ -47,6 +47,8 @@ html.window .add { right: max(14px, calc(50% - 176px)); }
 .nothing-here button { background: none; border: 0; border-radius: 4px; color: var(--green-dark); cursor: pointer; font: inherit; font-weight: 700; padding: 0; }
 .nothing-here button:hover { text-decoration: underline; }
 
+.folder-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 12px 8px; }
+
 .popup .fields { display: grid; gap: 4px; }
 /* The copy icon is part of the value and stays at the end, as on every field. The eye goes before it and looks like it. */
 /* A long field keeps the line breaks of its value. The design system keeps those of the whole row, which would also show

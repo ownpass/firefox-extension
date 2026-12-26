@@ -6,6 +6,11 @@ All notable changes to the OwnPass Firefox extension are listed here. The format
 
 ## [Unreleased]
 
+### Added
+
+- Folders: browse them, make, rename, move and delete them, and choose the folder of an item. A search still looks
+  through the whole vault.
+
 ### Fixed
 
 - A long field, such as an SSH key, no longer has large empty spaces around it.

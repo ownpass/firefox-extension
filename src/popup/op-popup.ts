@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
 import '@ownpass/design-system';
 import '@ownpass/web-core/ui/auth';
 import { copyText, setClipboardClearer } from '@ownpass/web-core/ui/clipboard';
@@ -9,11 +10,12 @@ import { siteIcon } from '@ownpass/web-core/ui/siteIcon';
 import { typeIcon } from '@ownpass/web-core/ui/typeIcons';
 import { safeUrl, typeById, type ItemField, type ItemType } from '@ownpass/web-core/vault/itemTypes';
 import { totpCode } from '@ownpass/web-core/vault/totp';
+import { MAX_FOLDER_NAME } from '@ownpass/web-core/vault/folders';
 import { matchType, POPULAR } from '@ownpass/web-core/vault/typeHints';
 import { LightElement } from '@ownpass/web-core/ui/light';
 import { toast } from '@ownpass/web-core/ui/toast';
 import '@ownpass/web-core/ui/unlock';
-import type { ItemDetail, ItemList, ItemSummary, PendingSave, SavedLogin, State } from '../messages';
+import type { FolderSummary, ItemDetail, ItemList, ItemSummary, PendingSave, SavedLogin, State } from '../messages';
 import { ALL_SITES } from '../background/register';
 import { permissionPattern, serverOrigin } from '../server';
 import { icons } from './icons';
@@ -22,7 +24,7 @@ import { ask, remoteFlow } from './remote';
 
 setClipboardClearer(() => { void ask({ type: 'copied' }); });
 
-type View = 'vault' | 'item' | 'edit' | 'add' | 'generator' | 'settings' | 'never' | 'server';
+type View = 'vault' | 'item' | 'edit' | 'add' | 'generator' | 'settings' | 'never' | 'server' | 'folder';
 
 /** The address typed last, kept in case the permission question closes the popup. */
 const PENDING = 'pendingServer';
@@ -33,6 +35,7 @@ export class OpPopup extends LightElement {
         types: { state: true }, newType: { state: true }, typeSearch: { state: true },
         detail: { state: true }, shown: { state: true }, code: { state: true },
         busy: { state: true }, address: { state: true }, pending: { state: true }, offerSave: { state: true }, never: { state: true }, deleting: { state: true }, linking: { state: true }, chosen: { state: true },
+        folderId: { state: true }, editing: { state: true },
     };
 
     declare session: State | null;
@@ -59,6 +62,10 @@ export class OpPopup extends LightElement {
     /** The person is choosing a saved login to use on this site too, and then confirming it. */
     declare linking: boolean;
     declare chosen: ItemSummary | null;
+    /** The folder on screen, null for the whole vault. */
+    declare folderId: string | null;
+    /** The folder being made or changed. */
+    declare editing: { id: string | null; parent: string | null; deleting: boolean } | null;
     private tabId: number | null = null;
     /** Asked once per item while the popup is open. */
     private readonly icons = new Map<string, Promise<string | null>>();
@@ -78,6 +85,8 @@ export class OpPopup extends LightElement {
         this.deleting = false;
         this.linking = false;
         this.chosen = null;
+        this.folderId = null;
+        this.editing = null;
         this.types = [];
         this.newType = null;
         this.typeSearch = '';
@@ -105,9 +114,18 @@ export class OpPopup extends LightElement {
         void this.refreshState();
     };
 
+    protected willUpdate(): void {
+        // The folder on screen was deleted, here or on another device.
+        if (this.folderId !== null && this.list && !this.folder) this.folderId = null;
+    }
+
+    private get folder(): FolderSummary | undefined {
+        return this.list?.folders.find((f) => f.id === this.folderId);
+    }
+
     /** Another screen starts at its top, not where the last one was scrolled to. */
     protected updated(changed: Map<string, unknown>): void {
-        if (['view', 'newType', 'detail', 'linking', 'chosen'].some((name) => changed.has(name))) this.querySelector('.popup-body')?.scrollTo(0, 0);
+        if (['view', 'newType', 'detail', 'linking', 'chosen', 'folderId'].some((name) => changed.has(name))) this.querySelector('.popup-body')?.scrollTo(0, 0);
     }
 
     private async start(): Promise<void> {
@@ -273,6 +291,7 @@ export class OpPopup extends LightElement {
         if ((this.view === 'item' || this.view === 'edit') && this.detail && session.status === 'unlocked') {
             return this.view === 'edit' ? this.renderForm(this.detail.type, this.detail) : this.renderDetail(this.detail);
         }
+        if (this.view === 'folder' && this.editing && session.status === 'unlocked') return this.renderFolderForm(this.editing);
         if (this.view === 'generator') return html`<op-generator compact></op-generator>`;
 
         if (this.view === 'never') return this.renderNever();
@@ -284,6 +303,7 @@ export class OpPopup extends LightElement {
         this.view = view;
         this.linking = false;
         this.chosen = null;
+        this.folderId = null;
         this.error = '';
         this.search = '';
         if (view === 'settings') void this.guarded(async () => { this.never = await ask({ type: 'neverList' }); });
@@ -306,7 +326,9 @@ export class OpPopup extends LightElement {
         if (this.view === 'never') this.go('settings');
         else if (this.view === 'edit') this.view = 'item';
         else if (this.view === 'add' && this.newType) this.newType = null;
+        else if (this.view === 'vault') this.folderId = this.folder?.parent ?? null;
         else this.view = 'vault';
+        this.search = '';
         this.error = '';
     }
 
@@ -333,6 +355,8 @@ export class OpPopup extends LightElement {
         const fields: ItemField[] = [...item.type.fields, ...Object.keys(item.fields).filter((n) => !known.has(n)).map((name) => ({ name, label: name }))];
 
         return html`<div class="popup-pad fields">${fields.filter((f) => item.fields[f.name]).map((f) => this.renderValue(f, item.fields[f.name]!))}
+            ${this.list?.folders.length ? keyed(item.folder, html`<op-select label="Folder" .options=${this.folderOptions()} .value=${item.folder ?? 'root'}
+                @op-change=${(e: CustomEvent<{ value: string }>) => this.move(item, e.detail.value === 'root' ? null : e.detail.value)}></op-select>`) : nothing}
             ${this.error ? html`<op-notice variant="error">${this.error}</op-notice>` : nothing}
             ${item.canEdit ? html`<op-button block variant="quiet" @click=${() => { this.view = 'edit'; this.error = ''; }}>Edit</op-button>` : nothing}
             <op-button block variant="subtle" @click=${() => { this.deleting = true; }}>${item.owner ? 'Delete' : 'Remove'}</op-button>
@@ -359,6 +383,95 @@ export class OpPopup extends LightElement {
             await this.load();
             toast(item.owner ? 'Item deleted' : 'Item removed');
         });
+    }
+
+    private move(item: ItemDetail, folder: string | null): void {
+        // Shown at once: a drop-down that is redrawn with the old folder does not take the new one afterwards.
+        this.detail = { ...item, folder };
+        void this.guarded(async () => {
+            await ask({ type: 'moveItem', itemId: item.id, folder }).catch((error: unknown) => {
+                this.detail = item;
+                throw error;
+            });
+            // Back leads to where the item is now, not to the folder it left.
+            if (this.folderId !== null) this.folderId = folder;
+            await this.load();
+            toast('Item moved');
+        });
+    }
+
+    /** The choices of a folder drop-down. None is "root", as op-select has no empty value. */
+    private folderOptions(without: ReadonlySet<string> = new Set()): { value: string; label: string }[] {
+        return [{ value: 'root', label: 'No folder' }, ...(this.list?.folders ?? []).filter((f) => !without.has(f.id)).map((f) => ({ value: f.id, label: f.path }))];
+    }
+
+    private editFolder(id: string | null): void {
+        this.editing = { id, parent: id === null ? this.folderId : this.folder?.parent ?? null, deleting: false };
+        this.view = 'folder';
+        this.error = '';
+    }
+
+    private saveFolder(event: Event, id: string | null): void {
+        event.preventDefault();
+        const data = new FormData(event.target as HTMLFormElement);
+        const name = String(data.get('name') ?? '');
+        const chosen = String(data.get('parent') ?? 'root');
+        const parent = chosen === 'root' ? null : chosen;
+        void this.guarded(async () => {
+            let shown = id;
+            if (id === null) shown = await ask({ type: 'createFolder', name, parent });
+            else await ask({ type: 'updateFolder', folderId: id, name, parent });
+            await this.load();
+            this.folderId = shown;
+            this.view = 'vault';
+            toast('Folder saved');
+        });
+    }
+
+    private deleteFolder(id: string): void {
+        void this.guarded(async () => {
+            // Closed first, so a failure is shown on the form and not behind the question.
+            this.editing = { ...this.editing!, deleting: false };
+            const up = this.folder?.parent ?? null;
+            await ask({ type: 'removeFolder', folderId: id });
+            this.folderId = up;
+            this.view = 'vault';
+            await this.load();
+            toast('Folder deleted');
+        });
+    }
+
+    private renderFolderForm(editing: NonNullable<OpPopup['editing']>): TemplateResult {
+        const { id, parent, deleting } = editing;
+        const folders = this.list?.folders ?? [];
+        const name = folders.find((f) => f.id === id)?.name ?? '';
+        // A folder cannot go into itself or into what is inside it. The list has each folder before what it holds.
+        const without = new Set<string>(id === null ? [] : [id]);
+        for (const f of folders) if (f.parent !== null && without.has(f.parent)) without.add(f.id);
+        const close = () => { this.editing = { ...editing, deleting: false }; };
+
+        return html`<form class="item-form" @submit=${(e: Event) => this.saveFolder(e, id)}>
+            <op-input name="name" label="Name" required maxlength=${MAX_FOLDER_NAME} autofocus .value=${name}></op-input>
+            <op-select name="parent" label="Inside" .options=${this.folderOptions(without)} .value=${parent ?? 'root'}></op-select>
+            ${this.error ? html`<op-notice variant="error">${this.error}</op-notice>` : nothing}
+            <op-button type="submit" block ?disabled=${this.busy}>${this.busy ? 'Saving...' : 'Save folder'}</op-button>
+            ${id === null ? nothing : html`<op-button block variant="subtle" @click=${() => { this.editing = { ...editing, deleting: true }; }}>Delete folder</op-button>`}</form>
+            ${id === null ? nothing : html`<op-dialog ?open=${deleting} heading="Delete this folder?" @op-close=${close}>
+                <p>What is in "${name}" moves up one level. No items are deleted.</p>
+                <op-button slot="actions" variant="quiet" @click=${close}>Cancel</op-button>
+                <op-button slot="actions" variant="danger" ?disabled=${this.busy} @click=${() => this.deleteFolder(id)}>Delete folder</op-button></op-dialog>`}`;
+    }
+
+    private renderFolders(folders: FolderSummary[]): TemplateResult {
+        const count = (id: string) => this.list?.items.filter((i) => i.folder === id).length ?? 0;
+
+        return html`<div class="entries">${folders.map((f) => html`<op-entry-card entryId=${f.id} heading=${f.name} detail=${count(f.id) === 1 ? '1 item' : `${count(f.id)} items`}
+            @op-select=${() => { this.folderId = f.id; this.error = ''; }}><span slot="icon">${icons.folder}</span></op-entry-card>`)}</div>`;
+    }
+
+    private renderNewFolder(): TemplateResult {
+        return html`<div class="folder-actions"><op-button variant="subtle" size="small" @click=${() => this.editFolder(null)}>New folder</op-button>
+            ${this.folderId === null ? nothing : html`<op-button variant="subtle" size="small" @click=${() => this.editFolder(this.folderId)}>Edit folder</op-button>`}</div>`;
     }
 
     private renderValue(f: ItemField, value: string): TemplateResult {
@@ -400,11 +513,14 @@ export class OpPopup extends LightElement {
         event.preventDefault();
         const data = new FormData(event.target as HTMLFormElement);
         const fields = Object.fromEntries(type.fields.map((f) => [f.name, String(data.get(f.name) ?? '').trim()]));
+        const chosen = String(data.get('folder') ?? 'root');
+        const folder = chosen === 'root' ? null : chosen;
         await this.guarded(async () => {
-            await ask({ type: 'create', itemType: type.id, name: String(data.get('title') ?? ''), fields });
+            const { filed } = await ask({ type: 'create', itemType: type.id, name: String(data.get('title') ?? ''), fields, folder });
             this.go('vault');
             await this.load();
-            toast('Item saved');
+            this.folderId = filed ? folder : null;
+            toast(filed ? 'Item saved' : 'The item is saved, but it could not be put in the folder.');
         });
     }
 
@@ -429,6 +545,7 @@ export class OpPopup extends LightElement {
         return html`<form class="item-form" @submit=${(e: Event) => void (item ? this.saveChanges(e, item) : this.save(e, type))}>
             <op-input name="title" label="Name" required maxlength="200" autofocus .value=${item ? item.name : type.id === 'login' ? this.list?.site ?? '' : ''}></op-input>
             ${type.fields.map((f) => itemInput(f, value(f.name, f.type)))}
+            ${!item && this.list?.folders.length ? html`<op-select name="folder" label="Folder" .options=${this.folderOptions()} .value=${this.folderId ?? 'root'}></op-select>` : nothing}
             ${this.error ? html`<op-notice variant="error">${this.error}</op-notice>` : nothing}
             <op-button type="submit" block ?disabled=${this.busy}>${this.busy ? 'Saving...' : 'Save item'}</op-button></form>`;
     }
@@ -437,14 +554,17 @@ export class OpPopup extends LightElement {
         const vault = this.view === 'vault' && session.status === 'unlocked';
         const adding = this.view === 'add' && session.status === 'unlocked';
         const open = (this.view === 'item' || this.view === 'edit') && session.status === 'unlocked' ? this.detail : null;
-        const title = open ? (this.view === 'edit' ? `Edit ${open.type.label.toLowerCase()}` : open.name) : vault ? (this.pending ? (this.pending.update ? 'Update password' : 'Save login') : 'Vault') : adding ? (this.newType ? `New ${this.newType.label.toLowerCase()}` : 'Add item') : this.view === 'settings' ? 'Settings' : this.view === 'generator' ? 'Generator' : this.view === 'never' ? 'Never save for' : 'OwnPass';
+        const inside = vault && !this.pending && !this.linking ? this.folder : undefined;
+        const editing = this.view === 'folder' && session.status === 'unlocked' ? this.editing : null;
+        const back = adding || open !== null || editing !== null || inside !== undefined || this.view === 'never';
+        const title = editing ? (editing.id === null ? 'New folder' : 'Edit folder') : inside ? inside.name : open ? (this.view === 'edit' ? `Edit ${open.type.label.toLowerCase()}` : open.name) : vault ? (this.pending ? (this.pending.update ? 'Update password' : 'Save login') : 'Vault') : adding ? (this.newType ? `New ${this.newType.label.toLowerCase()}` : 'Add item') : this.view === 'settings' ? 'Settings' : this.view === 'generator' ? 'Generator' : this.view === 'never' ? 'Never save for' : 'OwnPass';
 
-        return html`<header class="popup-top">${adding || open || this.view === 'never' ? html`<op-icon-button icon="back" label="Back" @click=${() => this.back()}></op-icon-button>` : nothing}${adding || open || this.view === 'never' ? nothing : html`<img src="/icons/icon-48.png" alt="OwnPass">`}<h2>${title}</h2>
+        return html`<header class="popup-top">${back ? html`<op-icon-button icon="back" label="Back" @click=${() => this.back()}></op-icon-button>` : html`<img src="/icons/icon-48.png" alt="OwnPass">`}<h2>${title}</h2>
             ${session.status === 'unlocked' ? html`<op-icon-button icon="lock" label="Lock vault" @click=${() => this.act('lock')}></op-icon-button>` : nothing}</header>`;
     }
 
     private renderTabs(): TemplateResult {
-        const current = this.view === 'server' || this.view === 'never' ? 'settings' : ['add', 'item', 'edit'].includes(this.view) ? 'vault' : this.view;
+        const current = this.view === 'server' || this.view === 'never' ? 'settings' : ['add', 'item', 'edit', 'folder'].includes(this.view) ? 'vault' : this.view;
         const tab = (view: View, label: string, icon: TemplateResult) => html`<button type="button" aria-current=${current === view ? 'page' : 'false'}
             @click=${() => this.go(view)}><span>${icon}</span>${label}</button>`;
 
@@ -522,6 +642,10 @@ export class OpPopup extends LightElement {
         const found = list.items.filter((i) => words.every((w) => `${i.name} ${i.username}`.toLowerCase().includes(w)));
         const here = words.length ? [] : found.filter((i) => i.matches);
         const rest = found.filter((i) => !here.includes(i));
+        // A search looks through the whole vault, also from inside a folder.
+        const folder = words.length ? undefined : this.folder;
+        const inFolder = folder ? list.items.filter((i) => i.folder === folder.id) : [];
+        const subfolders = words.length ? [] : list.folders.filter((f) => f.parent === (folder?.id ?? null));
 
         return html`${list.warnings.length ? html`<op-notice variant="warning">${list.warnings.join(' ')}</op-notice>` : nothing}
             ${list.blocked.map((b) => html`<op-notice variant="warning"><strong>The key of ${b.name} changed.</strong> Items from this account are hidden.
@@ -530,9 +654,15 @@ export class OpPopup extends LightElement {
             <div class="popup-search"><op-input type="search" search hide-label label="Search your vault" placeholder="Search your vault" autocomplete="off" autofocus
                 @op-input=${(e: CustomEvent<{ value: string }>) => { this.search = e.detail.value; }}></op-input></div>
             ${error}
-            ${words.length === 0 && list.site ? html`<h3>For ${list.site}</h3>${here.length ? this.renderList(here) : html`<p class="nothing-here">No login saved for this site.
+            ${folder ? html`${folder.path === folder.name ? nothing : html`<p class="nothing-here">${folder.path}</p>`}
+                ${subfolders.length ? this.renderFolders(subfolders) : nothing}
+                ${inFolder.length ? this.renderList(inFolder) : subfolders.length ? nothing : this.renderNothing('No items in this folder.', 'Add one with the button below, or move one here.')}
+                ${this.renderNewFolder()}`
+            : html`${words.length === 0 && list.site ? html`<h3>For ${list.site}</h3>${here.length ? this.renderList(here) : html`<p class="nothing-here">No login saved for this site.
                 ${list.items.some((i) => i.canAddSite && i.hasPassword) ? html`<button type="button" @click=${() => { this.linking = true; this.search = ''; this.error = ''; }}>Use an existing one</button>` : nothing}</p>`}` : nothing}
-            ${rest.length ? html`<h3>${words.length ? 'Found' : 'Other items'}</h3>${this.renderList(rest)}` : words.length ? this.renderNothing('No item matches your search.', 'Try another name or username.') : nothing}`;
+            ${subfolders.length ? html`<h3>Folders</h3>${this.renderFolders(subfolders)}${this.renderNewFolder()}` : nothing}
+            ${rest.length ? html`<h3>${words.length ? 'Found' : 'Other items'}</h3>${this.renderList(rest)}` : words.length ? this.renderNothing('No item matches your search.', 'Try another name or username.') : nothing}
+            ${list.foldersAvailable && !words.length && !subfolders.length ? this.renderNewFolder() : nothing}`}`;
     }
 
     /** Choosing a login to use on this website too, such as the one of its sign in page. */

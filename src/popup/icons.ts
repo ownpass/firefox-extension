@@ -5,6 +5,7 @@ const line = (paths: string | ReturnType<typeof svg>): TemplateResult =>
     html`<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
 export const icons = {
+    folder: line(svg`<path d="M3 6h6l2 2h10v11H3z"/>`),
     vault: line(svg`<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5V7M12 17v-1.5"/>`),
     generator: line(svg`<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h.01M15 15h.01M15 9h.01M9 15h.01M12 12h.01"/>`),
     settings: line(svg`<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>`),

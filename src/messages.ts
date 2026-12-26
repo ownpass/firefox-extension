@@ -20,7 +20,11 @@ export type Request =
     | { type: 'items'; tabId: number | null }
     | { type: 'secret'; itemId: string; field: 'username' | 'password' | 'code' | 'primary' }
     | { type: 'types' }
-    | { type: 'create'; itemType: string; name: string; fields: Record<string, string> }
+    | { type: 'create'; itemType: string; name: string; fields: Record<string, string>; folder?: string | null }
+    | { type: 'moveItem'; itemId: string; folder: string | null }
+    | { type: 'createFolder'; name: string; parent: string | null }
+    | { type: 'updateFolder'; folderId: string; name: string; parent: string | null }
+    | { type: 'removeFolder'; folderId: string }
     | { type: 'item'; itemId: string }
     | { type: 'icon'; itemId: string }
     | { type: 'update'; itemId: string; revision: number; name: string; fields: Record<string, string> }
@@ -82,6 +86,8 @@ export interface ItemSummary {
     hasCode: boolean;
     /** A login that may be edited, so the page's website can be added to it. */
     canAddSite: boolean;
+    /** The folder it is in, null for none. */
+    folder: string | null;
 }
 
 /** Everything about one item, for when the person opens it. */
@@ -95,9 +101,23 @@ export interface ItemDetail {
     canEdit: boolean;
     /** False for an item somebody else shares: it can only be taken off your own list. */
     owner: boolean;
+    folder: string | null;
+}
+
+export interface FolderSummary {
+    id: string;
+    name: string;
+    /** Null at the top. */
+    parent: string | null;
+    /** The names from the top down, such as "Work / Servers". */
+    path: string;
 }
 
 export interface ItemList {
+    /** Every folder, each followed by what is inside it. */
+    folders: FolderSummary[];
+    /** False on a server without folders, or when they could not be loaded. */
+    foldersAvailable: boolean;
     items: ItemSummary[];
     /** The host of the current tab, or null when it is not a web page. */
     site: string | null;
@@ -123,7 +143,13 @@ export interface Responses {
     items: ItemList;
     secret: string;
     types: ItemType[];
-    create: null;
+    /** False when the item was saved but could not be put in the folder. */
+    create: { filed: boolean };
+    moveItem: null;
+    /** The id of the new folder. */
+    createFolder: string;
+    updateFolder: null;
+    removeFolder: null;
     item: ItemDetail;
     /** A data URL, or null when the item has no website icon. */
     icon: string | null;

@@ -9,10 +9,11 @@ All notable changes to the OwnPass Firefox extension are listed here. The format
 ### Fixed
 
 - A long field, such as an SSH key, no longer has large empty spaces around it.
-
-### Fixed
-
 - The box that offers to save a login is no longer empty.
+
+### Security
+
+- Releases carry a signed build attestation, so you can check that a download was built from this code.
 
 ## [0.2.0] - 2026-12-23
 
